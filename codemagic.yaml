@@ -1,0 +1,83 @@
+
+workflows:
+  ai-hub-ipa:
+    name: AI Hub - Build unsigned IPA
+    max_build_duration: 120
+
+    instance_type: mac_mini_m2
+
+    environment:
+      xcode: latest
+
+    scripts:
+      - name: Extract project ZIP
+        script: |
+          set -euo pipefail
+
+          ZIP_FILES=$(find . -maxdepth 1 -type f -iname '*.zip')
+          ZIP_COUNT=$(printf '%s\n' "$ZIP_FILES" | grep -c . || true)
+
+          if [ "$ZIP_COUNT" -ne 1 ]; then
+            echo "В корне должен быть ровно один ZIP-файл"
+            exit 1
+          fi
+
+          mkdir -p extracted
+          unzip -q "$ZIP_FILES" -d extracted
+
+          PROJECT_YML=$(find extracted -type f -name project.yml -print -quit)
+
+          if [ -z "$PROJECT_YML" ]; then
+            echo "В ZIP не найден project.yml"
+            exit 1
+          fi
+
+          PROJECT_DIR="$(dirname "$PROJECT_YML")"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$CM_ENV"
+
+      - name: Generate Xcode project
+        script: |
+          set -euo pipefail
+          brew install xcodegen
+          cd "$PROJECT_DIR"
+          xcodegen generate
+
+      - name: Build unsigned app
+        script: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+
+          xcodebuild \
+            -project AIHub.xcodeproj \
+            -scheme AIHub \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+
+      - name: Package IPA
+        script: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+
+          PRODUCTS="$PWD/build/Build/Products/Release-iphoneos"
+          APP_PATH=$(find "$PRODUCTS" -maxdepth 1 -type d -name '*.app' -print -quit)
+
+          test -n "$APP_PATH"
+
+          EXECUTABLE=$(/usr/libexec/PlistBuddy \
+            -c 'Print :CFBundleExecutable' "$APP_PATH/Info.plist")
+
+          test -f "$APP_PATH/$EXECUTABLE"
+
+          mkdir -p "$CM_BUILD_DIR/output/Payload"
+          cp -R "$APP_PATH" "$CM_BUILD_DIR/output/Payload/"
+          cd "$CM_BUILD_DIR/output"
+
+          zip -qry "$CM_BUILD_DIR/AIHub-unsigned.ipa" Payload
+
+    artifacts:
+      - AIHub-unsigned.ipa
